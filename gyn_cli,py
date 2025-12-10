@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""
+Gym CLI App (terminal-only)
+- Roles: admin, trainer, user
+- Data persisted to gym_data.json
+- No GUI, no Flask
+"""
+
+import json
+import os
+import hashlib
+import getpass
+import datetime
+import uuid
+from typing import Dict, Any, Optional, List
+
+DATA_FILE = "gym_data.json"
+
+
+# --------------------------
+# Utilities
+# --------------------------
+def hash_password(username: str, password: str) -> str:
+    """Simple salted SHA-256 password hash (salt = username)."""
+    salt = username[::-1]  # simple salt derived from username
+    return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+
+
+def save_data(data: Dict[str, Any]) -> None:
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, default=str)
+
+
+def load_data() -> Dict[str, Any]:
+    if not os.path.exists(DATA_FILE):
+        return {}
+    with open(DATA_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def ensure_data_structure(data: Dict[str, Any]) -> None:
+    """Create top-level keys if missing."""
+    data.setdefault("users", {})      # user_id -> user dict
+    data.setdefault("trainers", {})   # trainer_id -> trainer dict
+    data.setdefault("admins", {})     # admin_id -> admin dict
+    data.setdefault("workout_plans", {})  # plan_id -> plan dict
+    data.setdefault("bookings", {})   # booking_id -> booking dict
+    data.setdefault("classes", {})    # class_id -> class dict
+    data.setdefault("next_ids", {"user": 1, "trainer": 1, "admin": 1})
+    data.setdefault("payments", {})
+
+
+def generate_id(prefix: str, data: Dict[str, Any]) -> str:
+    idx = data["next_ids"].get(prefix, 1)
+    data["next_ids"][prefix] = idx + 1
+    return f"{prefix[:1].upper()}{idx}"
+
+
+def pause():
+    input("\nPress Enter to continue...")
+
+
+# --------------------------
+# Bootstrap default admin
+# --------------------------
+def ensure_admin_exists(data: Dict[str, Any]):
+    if data["admins"]:
+        return
+    admin_id = generate_id("admin", data)
+    username = "admin"
+    password = "admin123"  # default, tell user to change
+    data["admins"][admin_id] = {
+        "id": admin_id,
+        "username": username,
+        "password_hash": hash_password(username, password),
+        "full_name": "Default Admin",
+        "created_at": str(datetime.datetime.now()),
+    }
+    save_data(data)
+    print("Default admin created: username='admin', password='admin123'. Please login and change password.")
+
+
+# --------------------------
+# CRUD & helpers
+# --------------------------
+def find_user_by_username(data: Dict[str, Any], username: str) -> Optional[Dict[str, Any]]:
+    for u in data["users"].values():
+        if u["username"] == username:
+            return u
+    return None
+
+
+def find_trainer_by_username(data: Dict[str, Any], username: str) -> Optional[Dict[str, Any]]:
+    for t in data["trainers"].values():
+        if t["username"] == username:
+            return t
+    return None
+
+
+def find_admin_by_username(data: Dict[str, Any], username: str) -> Optional[Dict[str, Any]]:
+    for a in data["admins"].values():
+        if a["username"] == username:
+            return a
+    return None
+
+
+# --------------------------
+# Registration & Authentication
+# --------------------------
+def register_user(data: Dict[str, Any]):
+    print("\n--- User Registration ---")
+    username = input("Choose username: ").strip()
+    if not username:
+        print("Username cannot be empty.")
+        return
+    if find_user_by_username(data, username) or find_trainer_by_username(data, username) or find_admin_by_username(data, username):
+        print("Username already taken.")
+        return
+    full_name = input("Full name: ").strip()
+    phone = input("Phone number (optional): ").strip()
+    email = input("Email (optional): ").strip()
+    while True:
+        password = getpass.getpass("Password: ")
+        password2 = getpass.getpass("Confirm password: ")
+        if password != password2:
+            print("Passwords do not match. Try again.")
+        elif len(password) < 4:
+            print("Password too short (min 4 chars).")
+        else:
+            break
+    user_id = generate_id("user", data)
+    password_hash = hash_password(username, password)
+    data["users"][user_id] = {
+        "id": user_id,
+        "username": username,
+        "password_hash": password_hash,
+        "full_name": full_name,
+        "phone": phone,
+        "email": email,
+        "created_at": str(datetime.datetime.now()),
+        "trainer_id": None,
+        "membership": None,        # e.g. {"type":"monthly","start":"...","end":"..."}
+        "workout_plan_ids": [],    # list of plan ids
+        "attendance": [],          # list of dates
+        "payments": [],
+    }
+    save_data(data)
+    print(f"User '{username}' registered successfully with id {user_id}.")
+
+
+def register_trainer(data: Dict[str, Any], created_by_admin=True):
+    print("\n--- Trainer Registration ---")
+    username = input("Choose username for trainer: ").strip()
+    if not username:
+        print("Username cannot be empty.")
+        return
+    if find_trainer_by_username(data, username) or find_user_by_username(data, username) or find_admin_by_username(data, username):
+        print("Username already taken.")
+        return
+    full_name = input("Trainer full name: ").strip()
+    specialization = input("Specialization (optional): ").strip()
+    phone = input("Phone (optional): ").strip()
+    email = input("Email (optional): ").strip()
+    while True:
+        password = getpass.getpass("Password for trainer: ")
+        password2 = getpass.getpass("Confirm password: ")
+        if password != password2:
+            print("Passwords do not match.")
+        elif len(password) < 4:
+            print("Password too short (min 4 chars).")
+        else:
+            break
+    trainer_id = generate_id("trainer", data)
+    password_hash = hash_password(username, password)
+    data["trainers"][trainer_id] = {
+        "id": trainer_id,
+        "username": username,
+        "password_hash": password_hash,
+        "full_name": full_name,
+        "specialization": specialization,
+        "phone": phone,
+        "email": email,
+        "created_at": str(datetime.datetime.now()),
+        "assigned_users": [],     # user ids
+        "workouts_created": [],   # plan ids
+    }
+    save_data(data)
+    print(f"Trainer '{username}' created with id {trainer_id}.")
+
+
+def login(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    print("\n--- Login ---")
+    username = input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    # check admin
+    admin = find_admin_by_username(data, username)
+    if admin and admin["password_hash"] == hash_password(username, password):
+        print(f"Welcome admin {admin['full_name']}!")
+        return {"role": "admin", "obj": admin}
+    # trainer
+    trainer = find_trainer_by_username(data, username)
+    if trainer and trainer["password_hash"] == hash_password(username, password):
+        print(f"Welcome trainer {trainer['full_name']}!")
+        return {"role": "trainer", "obj": trainer}
+    # user
+    user = find_user_by_username(data, username)
+    if user and user["password_hash"] == hash_password(username, password):
+        print(f"Welcome {user['full_name']}!")
+        return {"role": "user", "obj": user}
+    print("Invalid credentials.")
+    return None
+
+
+# --------------------------
+# Admin Menu & Actions
+# --------------------------
+def admin_menu(data: Dict[str, Any], admin_obj: Dict[str, Any]):
+    while True:
+        print("\n--- Admin Menu ---")
+        print("1) Create trainer")
+        print("2) Remove trainer")
+        print("3) List trainers")
+        print("4) List users")
+        print("5) Assign trainer to user")
+        print("6) View reports (simple)")
+        print("7) Change admin password")
+        print("0) Logout")
+        choice = input("Choose: ").strip()
+        if choice == "1":
+            register_trainer(data)
+            pause()
+        elif choice == "2":
+            remove_trainer(data)
+            pause()
+        elif choice == "3":
+            list_trainers(data)
+            pause()
+        elif choice == "4":
+            list_users(data)
+            pause()
+        elif choice == "5":
+            assign_trainer_to_user(data)
+            pause()
+        elif choice == "6":
+            view_reports(data)
+            pause()
+        elif choice == "7":
+            change_password(data, "admin", admin_obj)
+            pause()
+        elif choice == "0":
+            break
+        else:
+            print("Invalid choice.")
+
+
+def list_trainers(data: Dict[str, Any]):
+    print("\n--- Trainers ---")
+    if not data["trainers"]:
+        print("No trainers yet.")
+        return
+    for t in data["trainers"].values():
+        print(f"{t['id']}: {t['full_name']} (username: {t['username']}) - {len(t['assigned_users'])} assigned users")
+
+
+def list_users(data: Dict[str, Any]):
+    print("\n--- Users ---")
+    if not data["users"]:
+        print("No users yet.")
+        return
+    for u in data["users"].values():
+        trainer_label = u["trainer_id"] or "None"
+        membership = u["membership"] or "No"
+        print(f"{u['id']}: {u['full_name']} (username: {u['username']}) trainer: {trainer_label}, membership: {membership}")
+
+
+def remove_trainer(data: Dict[str, Any]):
+    list_trainers(data)
+    tid = input("Enter trainer id to remove (or blank to cancel): ").strip()
+    if not tid:
+        return
+    if tid not in data["trainers"]:
+        print("Trainer id not found.")
+        return
+    # unassign from users
+    for u in data["users"].values():
+        if u.get("trainer_id") == tid:
+            u["trainer_id"] = None
+    del data["trainers"][tid]
+    save_data(data)
+    print(f"Trainer {tid} removed and unassigned from users.")
+
+
+def assign_trainer_to_user(data: Dict[str, Any]):
+    list_users(data)
+    uid = input("Enter user id to assign trainer to: ").strip()
+    if uid not in data["users"]:
+        print("User not found.")
+        return
+    list_trainers(data)
+    tid = input("Enter trainer id to assign: ").strip()
+    if tid not in data["trainers"]:
+        print("Trainer not found.")
+        return
+    # assign
+    user = data["users"][uid]
+    trainer = data["trainers"][tid]
+    old = user.get("trainer_id")
+    if old and old in data["trainers"]:
+        # remove old assignment
+        try:
+            data["trainers"][old]["assigned_users"].remove(uid)
+        except ValueError:
+            pass
+    user["trainer_id"] = tid
+    if uid not in trainer["assigned_users"]:
+        trainer["assigned_users"].append(uid)
+    save_data(data)
+    print(f"Assigned trainer {trainer['full_name']} to user {user['full_name']}.")
+
+
+def view_reports(data: Dict[str, Any]):
+    print("\n--- Simple Reports ---")
+    total_users = len(data["users"])
+    total_trainers = len(data["trainers"])
+    total_active_memberships = sum(1 for u in data["users"].values() if u.get("membership"))
+    print(f"Total users: {total_users}")
+    print(f"Total trainers: {total_trainers}")
+    print(f"Active memberships: {total_active_memberships}")
+    # top trainers by assigned users
+    trainers_sorted = sorted(data["trainers"].values(), key=lambda t: len(t["assigned_users"]), reverse=True)
+    print("\nTop trainers:")
+    for t in trainers_sorted[:5]:
+        print(f"- {t['full_name']}: {len(t['assigned_users'])} users")
+
+
+def change_password(data: Dict[str, Any], role: str, obj: Dict[str, Any]):
+    print("\n--- Change Password ---")
+    old = getpass.getpass("Old password: ")
+    if obj["password_hash"] != hash_password(obj["username"], old):
+        print("Old password incorrect.")
+        return
+    while True:
+        new = getpass.getpass("New password: ")
+        new2 = getpass.getpass("Confirm new: ")
+        if new != new2:
+            print("Passwords do not match.")
+        elif len(new) < 4:
+            print("Password too short.")
+        else:
+            break
+    obj["password_hash"] = hash_password(obj["username"], new)
+    # find and save in the correct dict
+    if role == "admin":
+        data["admins"][obj["id"]] = obj
+    elif role == "trainer":
+        data["trainers"][obj["id"]] = obj
+    elif role == "user":
+        data["users"][obj["id"]] = obj
+    save_data(data)
+    print("Password changed.")
+
+
+# --------------------------
+# Trainer Menu & Actions
+# --------------------------
+def trainer_menu(data: Dict[str, Any], trainer_obj: Dict[str, Any]):
+    while True:
+        print("\n--- Trainer Menu ---")
+        print("1) View assigned users")
+        print("2) Create workout plan for user")
+        print("3) View/update workout plans you've created")
+        print("4) Record attendance/progress for a user")
+        print("5) Change password")
+        print("0) Logout")
+        choice = input("Choose: ").strip()
+        if choice == "1":
+            trainer_view_assigned_users(data, trainer_obj)
+            pause()
+        elif choice == "2":
+            trainer_create_workout_plan(data, trainer_obj)
+            pause()
+        elif choice == "3":
+            trainer_list_plans(data, trainer_obj)
+            pause()
+        elif choice == "4":
+            trainer_record_attendance(data, trainer_obj)
+            pause()
+        elif choice == "5":
+            change_password(data, "trainer", trainer_obj)
+            pause()
+        elif choice == "0":
+            break
+        else:
+            print("Invalid choice.")
+
+
+def trainer_view_assigned_users(data: Dict[str, Any], trainer_obj: Dict[str, Any]):
+    print("\n--- Assigned Users ---")
+    if not trainer_obj["assigned_users"]:
+        print("No users assigned yet.")
+        return
+    for uid in trainer_obj["assigned_users"]:
+        u = data["users"].get(uid)
+        if u:
+            print(f"{u['id']}: {u['full_name']} (username: {u['username']}) membership: {u.get('membership')}")
+
+
+def trainer_create_workout_plan(data: Dict[str, Any], trainer_obj: Dict[str, Any]):
+    print("\n--- Create Workout Plan ---")
+    trainer_view_assigned_users(data, trainer_obj)
+    uid = input("Enter user id to create plan for: ").strip()
+    if uid not in data["users"]:
+        print("User not found.")
+        return
+    title = input("Plan title (e.g. 'Beginner Strength'): ").strip()
+    description = input("Description/notes: ").strip()
+    duration_weeks = input("Duration in weeks (numeric): ").strip()
+    try:
+        duration_weeks = int(duration_weeks)
+    except:
+        print("Invalid duration. Using 4 weeks.")
+        duration_weeks = 4
+    # build plan structure; simple text-based
+    plan_id = str(uuid.uuid4())[:8]
+    plan = {
+        "id": plan_id,
+        "title": title,
+        "description": description,
+        "trainer_id": trainer_obj["id"],
+        "user_id": uid,
+        "duration_weeks": duration_weeks,
+        "created_at": str(datetime.datetime.now()),
+        "sessions": [],  # list of {"day":"Monday","exercise":"...","reps":"..."}
+    }
+    print("Now add sessions. Enter blank day to finish.")
+    while True:
+        day = input("Day (e.g. Monday) [blank to finish]: ").strip()
+        if not day:
+            break
+        exercise = input("Exercise description: ").strip()
+        reps = input("Reps/sets/notes: ").strip()
+        plan["sessions"].append({"day": day, "exercise": exercise, "reps": reps})
+    data["workout_plans"][plan_id] = plan
+    # attach plan to user and trainer
+    data["users"][uid]["workout_plan_ids"].append(plan_id)
+    trainer_obj["workouts_created"].append(plan_id)
+    data["trainers"][trainer_obj["id"]] = trainer_obj
+    save_data(data)
+    print(f"Workout plan {plan_id} created and assigned to user {uid}.")
+
+
+def trainer_list_plans(data: Dict[str, Any], trainer_obj: Dict[str, Any]):
+    print("\n--- Your Workout Plans ---")
+    plans = [data["workout_plans"][pid] for pid in trainer_obj.get("workouts_created", []) if pid in data["workout_plans"]]
+    if not plans:
+        print("You haven't created plans yet.")
+        return
+    for p in plans:
+        print(f"Plan {p['id']}: {p['title']} for user {p['user_id']}. {len(p.get('sessions', []))} sessions.")
+        # show details optionally
+        show = input("Show details for this plan? (y/n): ").strip().lower()
+        if show == "y":
+            print(json.dumps(p, indent=2))
+
+
+def trainer_record_attendance(data: Dict[str, Any], trainer_obj: Dict[str, Any]):
+    print("\n--- Record Attendance/Progress ---")
+    trainer_view_assigned_users(data, trainer_obj)
+    uid = input("Enter user id: ").strip()
+    if uid not in data["users"]:
+        print("User not found.")
+        return
+    date = input("Date (YYYY-MM-DD) [blank = today]: ").strip()
+    if not date:
+        date = str(datetime.date.today())
+    else:
+        # basic validation
+        try:
+            datetime.date.fromisoformat(date)
+        except:
+            print("Bad date format. Using today.")
+            date = str(datetime.date.today())
+    note = input("Notes (progress/attendance): ").strip()
+    # append to user's attendance/progress
+    entry = {"date": date, "by_trainer": trainer_obj["id"], "note": note}
+    data["users"][uid].setdefault("attendance", []).append(entry)
+    save_data(data)
+    print("Attendance/progress recorded.")
+
+
+# --------------------------
+# User Menu & Actions
+# --------------------------
+def user_menu(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    while True:
+        print("\n--- User Menu ---")
+        print("1) View profile")
+        print("2) Update profile")
+        print("3) View assigned trainer & plans")
+        print("4) Book class / session")
+        print("5) Pay membership (simulate)")
+        print("6) View attendance & progress")
+        print("7) Change password")
+        print("0) Logout")
+        choice = input("Choose: ").strip()
+        if choice == "1":
+            user_view_profile(data, user_obj)
+            pause()
+        elif choice == "2":
+            user_update_profile(data, user_obj)
+            pause()
+        elif choice == "3":
+            user_view_plans(data, user_obj)
+            pause()
+        elif choice == "4":
+            user_book_class(data, user_obj)
+            pause()
+        elif choice == "5":
+            user_pay_membership(data, user_obj)
+            pause()
+        elif choice == "6":
+            user_view_attendance(data, user_obj)
+            pause()
+        elif choice == "7":
+            change_password(data, "user", user_obj)
+            pause()
+        elif choice == "0":
+            break
+        else:
+            print("Invalid choice.")
+
+
+def user_view_profile(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Profile ---")
+    print(f"ID: {user_obj['id']}")
+    print(f"Name: {user_obj.get('full_name')}")
+    print(f"Username: {user_obj.get('username')}")
+    print(f"Phone: {user_obj.get('phone')}")
+    print(f"Email: {user_obj.get('email')}")
+    print(f"Assigned Trainer: {user_obj.get('trainer_id')}")
+    print(f"Membership: {user_obj.get('membership')}")
+    print(f"Workout Plans: {user_obj.get('workout_plan_ids')}")
+
+
+def user_update_profile(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Update Profile ---")
+    name = input(f"Full name [{user_obj.get('full_name')}]: ").strip()
+    phone = input(f"Phone [{user_obj.get('phone')}]: ").strip()
+    email = input(f"Email [{user_obj.get('email')}]: ").strip()
+    if name:
+        user_obj["full_name"] = name
+    if phone:
+        user_obj["phone"] = phone
+    if email:
+        user_obj["email"] = email
+    data["users"][user_obj["id"]] = user_obj
+    save_data(data)
+    print("Profile updated.")
+
+
+def user_view_plans(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Your Workout Plans ---")
+    pids = user_obj.get("workout_plan_ids", [])
+    if not pids:
+        print("No plans assigned.")
+        return
+    for pid in pids:
+        plan = data["workout_plans"].get(pid)
+        if not plan:
+            continue
+        print(f"Plan {pid}: {plan['title']} (by trainer {plan['trainer_id']})")
+        show = input("Show details? (y/n): ").strip().lower()
+        if show == "y":
+            print(json.dumps(plan, indent=2))
+
+
+def user_book_class(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Book Class/Session (simulated) ---")
+    title = input("Class title (e.g. 'Yoga Morning'): ").strip()
+    when = input("Date & time (YYYY-MM-DD HH:MM): ").strip()
+    try:
+        _ = datetime.datetime.strptime(when, "%Y-%m-%d %H:%M")
+    except:
+        print("Bad format; storing as text.")
+    booking_id = str(uuid.uuid4())[:8]
+    booking = {
+        "id": booking_id,
+        "user_id": user_obj["id"],
+        "title": title,
+        "when": when,
+        "created_at": str(datetime.datetime.now()),
+    }
+    data["bookings"][booking_id] = booking
+    save_data(data)
+    print(f"Booked (id {booking_id}) - {title} at {when}.")
+
+
+def user_pay_membership(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Pay Membership (simulate) ---")
+    print("Options:\n1) Monthly\n2) Quarterly\n3) Yearly")
+    choice = input("Choose: ").strip()
+    if choice == "1":
+        months = 1
+        typ = "monthly"
+    elif choice == "2":
+        months = 3
+        typ = "quarterly"
+    elif choice == "3":
+        months = 12
+        typ = "yearly"
+    else:
+        print("Invalid choice.")
+        return
+    start = datetime.date.today()
+    end = start + datetime.timedelta(days=30 * months)
+    membership = {"type": typ, "start": str(start), "end": str(end)}
+    user_obj["membership"] = membership
+    # record a payment
+    payment_id = str(uuid.uuid4())[:8]
+    payment_record = {"id": payment_id, "user_id": user_obj["id"], "type": typ, "amount": 0, "date": str(datetime.datetime.now())}
+    data["payments"][payment_id] = payment_record
+    user_obj.setdefault("payments", []).append(payment_id)
+    data["users"][user_obj["id"]] = user_obj
+    save_data(data)
+    print(f"Membership {typ} activated from {start} to {end} (simulated payment id {payment_id}).")
+
+
+def user_view_attendance(data: Dict[str, Any], user_obj: Dict[str, Any]):
+    print("\n--- Attendance & Progress ---")
+    entries = user_obj.get("attendance", [])
+    if not entries:
+        print("No attendance/progress records found.")
+        return
+    for e in entries:
+        print(f"- {e['date']} by {e.get('by_trainer')} : {e.get('note')}")
+
+
+# --------------------------
+# Main application loop
+# --------------------------
+def main():
+    print("=== Gym CLI App ===")
+    data = load_data()
+    ensure_data_structure(data)
+    ensure_admin_exists(data)
+
+    while True:
+        print("\nMain Menu")
+        print("1) Register as user")
+        print("2) Login")
+        print("3) Register as trainer (admin only) - use admin menu after login instead")
+        print("0) Exit")
+        choice = input("Choose: ").strip()
+        if choice == "1":
+            register_user(data)
+            pause()
+        elif choice == "2":
+            auth = login(data)
+            if not auth:
+                pause()
+                continue
+            role = auth["role"]
+            obj = auth["obj"]
+            if role == "admin":
+                admin_menu(data, obj)
+            elif role == "trainer":
+                trainer_menu(data, obj)
+            elif role == "user":
+                user_menu(data, obj)
+        elif choice == "3":
+            print("Trainer registration must be performed by admin after login (option 1 in admin menu).")
+            pause()
+        elif choice == "0":
+            print("Goodbye.")
+            break
+        else:
+            print("Invalid choice.")
+
+
+if __name__ == "__main__":
+    main()
+

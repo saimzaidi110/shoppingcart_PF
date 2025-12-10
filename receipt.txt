@@ -1,0 +1,22 @@
+╔═══════════════════════════════╗
+    ║   SUPER SHOP RECEIPT      ║
+    ╚═══════════════════════════════╝
+
+    Bill #: 6674
+    Customer: saim
+    📅 09-12-2025  ⏰ 03:14 AM
+
+    Soap         x 20  Rs 1000
+    Butter       x 45  Rs 3150
+    Mouse        x 90  Rs 135000
+
+    ──────────────────────────────
+    Subtotal:         Rs 139150
+    🎁 Discount (10%):   Rs 13915.0
+    After Discount:   Rs 125235.0
+    GST (18%):        Rs 22542.30
+    ══════════════════════════════
+
+    💰 TOTAL:      Rs 147777.30
+
+    Thank you for shopping with us!

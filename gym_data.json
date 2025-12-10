@@ -1,0 +1,22 @@
+{
+  "users": {},
+  "trainers": {},
+  "admins": {
+    "A1": {
+      "id": "A1",
+      "username": "admin",
+      "password_hash": "a6fff440194ef902452be60328e53a8b5b084224fc4249ac5a6eb6e2f742765e",
+      "full_name": "Default Admin",
+      "created_at": "2025-12-03 17:22:15.073561"
+    }
+  },
+  "workout_plans": {},
+  "bookings": {},
+  "classes": {},
+  "next_ids": {
+    "user": 1,
+    "trainer": 1,
+    "admin": 2
+  },
+  "payments": {}
+}
